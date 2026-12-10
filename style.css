@@ -104,6 +104,10 @@ h2 {
   padding: 26px;
 }
 
+.app-card + .app-card {
+  margin-top: 16px;
+}
+
 .app-head {
   display: flex;
   align-items: center;
