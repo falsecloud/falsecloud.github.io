@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>straight across: p2p file sharing</title>
+<style>
+:root{--bg:#eceff5;--ink:#0d1233;--mute:#5d6685;--line:#c9d0e2;--acc:#2a3cff;--hot:#ff5a1f;--ok:#0b9d62;--card:#fff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Helvetica Neue",Arial,sans-serif;min-height:100vh;display:grid;place-items:center;padding:24px}
+main{width:100%;max-width:560px}
+h1{font:800 clamp(34px,8vw,52px)/1 "Arial Black","Helvetica Neue",Arial,sans-serif;letter-spacing:-.03em;margin:0 0 10px}
+.sub{color:var(--mute);margin:0 0 28px;max-width:44ch}
+.view[hidden]{display:none}
+#drop{border:2px dashed var(--acc);border-radius:6px;background:var(--card);padding:44px 20px;text-align:center;cursor:pointer;transition:background .15s,transform .15s}
+#drop:hover,#drop.on{background:#e8ebff}
+#drop.on{transform:scale(1.015)}
+#drop strong{display:block;font-size:20px;margin-bottom:4px}
+#drop span{color:var(--mute);font-size:14px}
+#drop:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+.ticket{margin-top:20px;background:var(--ink);color:#fff;border-radius:6px;padding:16px;display:grid;gap:10px}
+.ticket label{font-size:13px;color:#aab3d6}
+.row{display:flex;gap:8px}
+.ticket input{flex:1;min-width:0;background:#1a2150;border:1px solid #2f3a7a;color:#fff;border-radius:4px;padding:10px 12px;font:14px ui-monospace,Menlo,Consolas,monospace}
+button{font:700 15px "Helvetica Neue",Arial,sans-serif;background:var(--acc);color:#fff;border:0;border-radius:4px;padding:10px 18px;cursor:pointer}
+button:hover{filter:brightness(1.12)}
+button:disabled{background:var(--line);color:var(--mute);cursor:default;filter:none}
+.ticket button{background:var(--hot)}
+.status{display:flex;align-items:center;gap:8px;margin:16px 0 0;font-size:14px;color:var(--mute)}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--hot);flex:none}
+.dot.ok{background:var(--ok)}
+.dot.bad{background:#c4001a}
+ul{list-style:none;margin:18px 0 0;padding:0;display:grid;gap:8px}
+li{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:12px 14px;display:grid;grid-template-columns:1fr auto;gap:4px 12px;align-items:center}
+li .n{font-weight:700;overflow-wrap:anywhere}
+li .s{color:var(--mute);font-size:13px}
+.bar{grid-column:1/-1;height:6px;background:var(--line);border-radius:3px;overflow:hidden;display:none}
+.bar i{display:block;height:100%;width:0;background:var(--acc)}
+li.go .bar{display:block}
+li.done .bar i{background:var(--ok)}
+.note{font-size:13px;color:var(--mute);margin-top:22px}
+@media (prefers-reduced-motion:reduce){#drop{transition:none}}
+</style>
+</head>
+<body>
+<main>
+  <h1>straight across</h1>
+
+  <section class="view" id="v-send">
+    <p class="sub">pick a file and get a link. your friend opens it and the file comes directly from your computer. no upload, no storage.</p>
+    <div id="drop" tabindex="0" role="button" aria-label="choose files to share">
+      <strong>drop files here or click to pick</strong>
+      <span>nothing leaves your device until someone downloads</span>
+    </div>
+    <input type="file" id="pick" multiple hidden>
+    <div class="ticket" id="ticket" hidden>
+      <label for="link">send this link to your friend</label>
+      <div class="row"><input id="link" readonly><button id="copy">Copy link</button></div>
+    </div>
+    <p class="status" id="s-status" hidden><span class="dot" id="s-dot"></span><span id="s-text"></span></p>
+    <ul id="s-list"></ul>
+    <p class="note" id="s-note" hidden>keep this tab open while your friend downloads. closing it kills the link.</p>
+  </section>
+
+  <section class="view" id="v-recv" hidden>
+    <p class="sub">someone is sharing files with you. they go straight from their computer to yours.</p>
+    <p class="status"><span class="dot" id="r-dot"></span><span id="r-text">Connecting to sender...</span></p>
+    <ul id="r-list"></ul>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const CHUNK = 16384;
+const fmt = b => { const u = ['B','KB','MB','GB','TB']; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return b.toFixed(i ? 1 : 0) + ' ' + u[i]; };
+const rid = () => { const a = 'abcdefghijklmnopqrstuvwxyz0123456789'; return Array.from(crypto.getRandomValues(new Uint8Array(12)), x => a[x % 36]).join(''); };
+const setStatus = (dot, txt, el, st) => { $(dot).className = 'dot ' + (st || ''); $(txt).textContent = el; };
+const li = (name, size) => {
+  const e = document.createElement('li');
+  e.innerHTML = '<span class="n"></span><span class="s"></span><div class="bar"><i></i></div>';
+  e.querySelector('.n').textContent = name;
+  e.querySelector('.s').textContent = fmt(size);
+  return e;
+};
+
+/* ---------- sender ---------- */
+let files = [], peer, conns = [], hosting = false;
+
+function sendMode() {
+  const drop = $('#drop'), inp = $('#pick');
+  drop.onclick = () => inp.click();
+  drop.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inp.click(); } };
+  inp.onchange = () => addFiles(inp.files);
+  ['dragenter', 'dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('on'); }));
+  ['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('on'); }));
+  drop.addEventListener('drop', e => addFiles(e.dataTransfer.files));
+  $('#copy').onclick = async () => {
+    try { await navigator.clipboard.writeText($('#link').value); } catch { $('#link').select(); document.execCommand('copy'); }
+    $('#copy').textContent = 'Copied';
+    setTimeout(() => $('#copy').textContent = 'Copy link', 1500);
+  };
+}
+
+function addFiles(list) {
+  for (const f of list) {
+    files.push(f);
+    const e = li(f.name, f.size);
+    e.dataset.i = files.length - 1;
+    $('#s-list').append(e);
+  }
+  if (!hosting) host(); else conns.forEach(c => c.open && c.send(meta()));
+}
+
+const meta = () => JSON.stringify({ t: 'meta', files: files.map(f => ({ name: f.name, size: f.size })) });
+
+function host() {
+  hosting = true;
+  $('#s-status').hidden = false;
+  setStatus('#s-dot', '#s-text', 'Setting up your link...');
+  const id = rid();
+  peer = new Peer(id);
+  peer.on('open', () => {
+    $('#link').value = location.href.split('#')[0] + '#' + id;
+    $('#ticket').hidden = false;
+    $('#s-note').hidden = false;
+    setStatus('#s-dot', '#s-text', 'Link ready. Waiting for your friend to open it.', 'ok');
+  });
+  peer.on('connection', c => {
+    conns.push(c);
+    c.on('open', () => {
+      c.send(meta());
+      setStatus('#s-dot', '#s-text', 'Friend connected.', 'ok');
+    });
+    c.on('data', d => {
+      if (typeof d !== 'string') return;
+      const m = JSON.parse(d);
+      if (m.t === 'get') c._q = (c._q || Promise.resolve()).then(() => sendFile(c, m.i)).catch(() => {});
+    });
+    c.on('close', () => {
+      conns = conns.filter(x => x !== c);
+      setStatus('#s-dot', '#s-text', conns.length ? 'Friend connected.' : 'Friend left. Link still works while this tab is open.', conns.length ? 'ok' : '');
+    });
+  });
+  peer.on('error', e => setStatus('#s-dot', '#s-text', 'Connection problem: ' + e.type, 'bad'));
+  peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
+}
+
+async function sendFile(c, i) {
+  const f = files[i]; if (!f) return;
+  const dc = c.dataChannel;
+  dc.bufferedAmountLowThreshold = 262144;
+  const row = $('#s-list').children[i], bar = row.querySelector('.bar i');
+  row.classList.remove('done'); row.classList.add('go'); bar.style.width = '0';
+  c.send(JSON.stringify({ t: 'begin', i }));
+  let off = 0;
+  while (off < f.size) {
+    const buf = await f.slice(off, off + 1048576).arrayBuffer();
+    for (let p = 0; p < buf.byteLength; p += CHUNK) {
+      if (!c.open) return;
+      if (dc.bufferedAmount > 1048576) await new Promise(r => dc.addEventListener('bufferedamountlow', r, { once: true }));
+      c.send(buf.slice(p, p + CHUNK));
+    }
+    off += buf.byteLength;
+    bar.style.width = (off / f.size * 100) + '%';
+  }
+  c.send(JSON.stringify({ t: 'end', i }));
+  row.classList.add('done');
+}
+
+/* ---------- receiver ---------- */
+let cur = null, rconn, rfiles = [];
+
+function recvMode(id) {
+  $('#v-send').hidden = true; $('#v-recv').hidden = false;
+  peer = new Peer();
+  const fail = t => setStatus('#r-dot', '#r-text', t, 'bad');
+  const timer = setTimeout(() => fail('Could not reach the sender. Ask them to keep their tab open and send the link again.'), 20000);
+  peer.on('error', e => { clearTimeout(timer); fail(e.type === 'peer-unavailable' ? 'Sender is offline or the link is expired.' : 'Connection problem: ' + e.type); });
+  peer.on('open', () => {
+    rconn = peer.connect(id, { serialization: 'raw', reliable: true });
+    rconn.on('open', () => { clearTimeout(timer); setStatus('#r-dot', '#r-text', 'Connected to sender.', 'ok'); });
+    rconn.on('data', onData);
+    rconn.on('close', () => setStatus('#r-dot', '#r-text', 'Sender closed the connection.', 'bad'));
+  });
+}
+
+function renderRecv() {
+  const ul = $('#r-list'); ul.innerHTML = '';
+  rfiles.forEach((f, i) => {
+    const e = li(f.name, f.size);
+    const b = document.createElement('button');
+    b.textContent = 'Download';
+    b.onclick = () => startDownload(i, b);
+    e.append(b);
+    ul.append(e);
+  });
+}
+
+async function startDownload(i, btn) {
+  if (cur) return;
+  const f = rfiles[i];
+  let writer = null;
+  if (window.showSaveFilePicker) {
+    try { writer = await (await showSaveFilePicker({ suggestedName: f.name })).createWritable(); }
+    catch { return; }
+  }
+  btn.disabled = true;
+  cur = { i, got: 0, size: f.size, name: f.name, writer, parts: [], wq: Promise.resolve(), btn };
+  const row = $('#r-list').children[i];
+  row.classList.add('go');
+  rconn.send(JSON.stringify({ t: 'get', i }));
+}
+
+function onData(d) {
+  if (typeof d === 'string') {
+    const m = JSON.parse(d);
+    if (m.t === 'meta') { rfiles = m.files; if (!cur) renderRecv(); }
+    else if (m.t === 'end') finish();
+    return;
+  }
+  if (!cur) return;
+  cur.got += d.byteLength;
+  if (cur.writer) cur.wq = cur.wq.then(() => cur.writer.write(d)); else cur.parts.push(d);
+  const row = $('#r-list').children[cur.i];
+  row.querySelector('.bar i').style.width = (cur.got / cur.size * 100) + '%';
+}
+
+async function finish() {
+  const c = cur;
+  await c.wq;
+  if (c.writer) await c.writer.close();
+  else {
+    const url = URL.createObjectURL(new Blob(c.parts));
+    const a = document.createElement('a');
+    a.href = url; a.download = c.name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  const row = $('#r-list').children[c.i];
+  row.classList.add('done');
+  c.btn.textContent = 'Saved';
+  cur = null;
+}
+
+/* ---------- boot ---------- */
+window.addEventListener('hashchange', () => location.reload());
+const id = location.hash.slice(1);
+if (id) recvMode(id); else sendMode();
+</script>
+</body>
+</html>
