@@ -43,8 +43,8 @@
           <span class="tag">Android</span>
         </div>
         <p class="app-desc">Save the links you want to see later. Share a post or video from Instagram, YouTube, TikTok, X, Reddit, Pinterest, Facebook, Threads or Vimeo to Stash. It saves the link, gives it a category, and reminds you about the ones you forgot.</p>
-        <p class="app-meta">v1.1 &middot; 9.6 MB &middot; Android 8.0 or newer</p>
-        <a class="button" href="https://github.com/falsecloud/stash/releases/latest/download/stash-debug.apk">Download APK</a>
+        <p class="app-meta" id="stash-meta">v1.1 &middot; 9.6 MB &middot; Android 8.0 or newer</p>
+        <a class="button" id="stash-download" href="https://github.com/falsecloud/stash/releases/latest/download/stash-debug.apk">Download APK</a>
         <p class="app-note">Open the file on your phone, allow installs from your browser when Android asks, then tap install. No account needed. All saves stay on your phone.</p>
       </article>
     </section>
@@ -59,6 +59,24 @@
   <footer>
     <p>&copy; 2026 False's Corner</p>
   </footer>
+
+  <script>
+    // Point the Stash card at the newest release, so it never shows an old version.
+    (async () => {
+      try {
+        const res = await fetch('https://api.github.com/repos/falsecloud/stash/releases/latest');
+        if (!res.ok) return;
+        const rel = await res.json();
+        const apk = (rel.assets || []).find(a => a.name.endsWith('.apk'));
+        if (!apk) return;
+        const parts = [rel.tag_name, (apk.size / 1048576).toFixed(1) + ' MB', 'Android 8.0 or newer'];
+        document.getElementById('stash-meta').textContent = parts.join(' \u00b7 ');
+        document.getElementById('stash-download').href = apk.browser_download_url;
+      } catch (e) {
+        // Keep the static text and the latest-release link.
+      }
+    })();
+  </script>
 
 </body>
 </html>
