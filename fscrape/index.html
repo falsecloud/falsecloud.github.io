@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FScrape</title>
+<style>
+:root{--bg:#eef1f5;--ink:#1b2430;--mute:#5d6b7c;--panel:#fff;--line:#d5dce5;--acc:#2f5bff;--err:#c2410c;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#12161c;--ink:#e6ebf2;--mute:#8d9aab;--panel:#1b212a;--line:#2e3744;--acc:#6f8cff;--err:#ff8a5b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;padding:20px}
+main{max-width:860px;margin:0 auto}
+h1{font-size:1.6rem;margin:0 0 4px;letter-spacing:-.02em}
+p.sub{margin:0 0 18px;color:var(--mute)}
+.bar{display:flex;gap:8px;flex-wrap:wrap}
+input[type=text]{flex:1 1 260px;padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);font:inherit}
+input[type=text]:focus,button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button{padding:12px 18px;border:0;border-radius:8px;background:var(--acc);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+button.alt{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button:disabled{opacity:.5;cursor:wait}
+.opts{display:flex;gap:16px;flex-wrap:wrap;margin:12px 0 18px;color:var(--mute);font-size:.92rem}
+.opts label{display:flex;gap:6px;align-items:center;cursor:pointer}
+#status{min-height:1.5em;margin-bottom:10px;font-size:.95rem;color:var(--mute)}
+#status.err{color:var(--err)}
+#result{display:none}
+.stats{display:flex;gap:18px;flex-wrap:wrap;margin-bottom:10px;font-size:.92rem;color:var(--mute)}
+.stats b{color:var(--ink)}
+.tabs{display:flex;gap:6px;margin:12px 0 8px}
+.tabs button{padding:7px 14px;font-size:.9rem}
+.tabs button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+iframe,textarea{width:100%;height:480px;border:1px solid var(--line);border-radius:8px;background:#fff}
+textarea{background:var(--panel);color:var(--ink);font:12.5px/1.5 ui-monospace,Menlo,Consolas,monospace;padding:12px;resize:vertical}
+</style>
+</head>
+<body>
+<main>
+  <h1>FScrape</h1>
+  <p class="sub">Paste a link, scrape the page, download it as index.html.</p>
+
+  <div class="bar">
+    <input type="text" id="url" placeholder="https://example.com" autocomplete="off" spellcheck="false">
+    <button id="go">Scrape</button>
+  </div>
+  <div class="opts">
+    <label><input type="checkbox" id="inl" checked> Inline stylesheets</label>
+    <label><input type="checkbox" id="scr"> Keep scripts</label>
+  </div>
+
+  <div id="status" role="status"></div>
+
+  <section id="result">
+    <div class="stats" id="stats"></div>
+    <div class="bar">
+      <button id="dl">Download index.html</button>
+      <button class="alt" id="cp">Copy HTML</button>
+    </div>
+    <div class="tabs">
+      <button class="alt on" data-t="prev">Preview</button>
+      <button class="alt" data-t="code">Source</button>
+    </div>
+    <iframe id="prev" sandbox title="Scraped page preview"></iframe>
+    <textarea id="code" readonly hidden></textarea>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const proxies = [
+  u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
+  u => 'https://corsproxy.io/?' + encodeURIComponent(u),
+  u => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u)
+];
+let output = '';
+
+async function grab(u) {
+  for (const p of proxies) {
+    try {
+      const r = await fetch(p(u));
+      if (r.ok) { const t = await r.text(); if (t.trim()) return t; }
+    } catch (e) { /* try next proxy */ }
+  }
+  throw new Error('Could not fetch that page. The site may block scrapers, or the proxies are down. Try again in a minute.');
+}
+
+const skip = v => !v || /^(data:|javascript:|mailto:|tel:|#|blob:)/i.test(v.trim());
+function abs(v, base) {
+  if (skip(v)) return v;
+  try { return new URL(v.trim(), base).href; } catch (e) { return v; }
+}
+
+function fixCss(css, base) {
+  return css.replace(/url\(\s*(['"]?)(.*?)\1\s*\)/gi, (m, q, v) => skip(v) ? m : 'url("' + abs(v, base) + '")');
+}
+
+async function scrape() {
+  let raw = $('url').value.trim();
+  if (!raw) { setStatus('Enter a website link first.', true); return; }
+  if (!/^https?:\/\//i.test(raw)) raw = 'https://' + raw;
+  try { new URL(raw); } catch (e) { setStatus('That link does not look valid.', true); return; }
+
+  $('go').disabled = true;
+  $('result').style.display = 'none';
+  setStatus('Fetching page…');
+
+  try {
+    const html = await grab(raw);
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    doc.querySelectorAll('base').forEach(b => b.remove());
+
+    // make every relative url absolute so the saved copy still loads assets
+    doc.querySelectorAll('[src],[href],[poster],[action],[data-src]').forEach(el => {
+      ['src', 'href', 'poster', 'action', 'data-src'].forEach(a => {
+        if (el.hasAttribute(a)) el.setAttribute(a, abs(el.getAttribute(a), raw));
+      });
+    });
+    doc.querySelectorAll('[srcset]').forEach(el => {
+      el.setAttribute('srcset', el.getAttribute('srcset').split(',').map(s => {
+        const [u, ...rest] = s.trim().split(/\s+/);
+        return [abs(u, raw), ...rest].join(' ');
+      }).join(', '));
+    });
+    doc.querySelectorAll('[style]').forEach(el => el.setAttribute('style', fixCss(el.getAttribute('style'), raw)));
+    doc.querySelectorAll('style').forEach(s => { s.textContent = fixCss(s.textContent, raw); });
+
+    if (!$('scr').checked) {
+      doc.querySelectorAll('script').forEach(s => s.remove());
+      doc.querySelectorAll('*').forEach(el => [...el.attributes].forEach(a => {
+        if (/^on/i.test(a.name)) el.removeAttribute(a.name);
+      }));
+    }
+
+    if ($('inl').checked) {
+      const links = [...doc.querySelectorAll('link[rel~="stylesheet"][href]')];
+      let n = 0;
+      for (const l of links) {
+        setStatus('Inlining stylesheets (' + (++n) + '/' + links.length + ')…');
+        try {
+          const css = await grab(l.href);
+          const st = doc.createElement('style');
+          st.textContent = fixCss(css, l.href);
+          l.replaceWith(st);
+        } catch (e) { /* leave the link in place */ }
+      }
+    }
+
+    output = '<!DOCTYPE html>\n' + doc.documentElement.outerHTML;
+    showResult(doc, raw);
+    setStatus('Done. Scraped ' + new URL(raw).hostname);
+  } catch (e) {
+    setStatus(e.message, true);
+  } finally {
+    $('go').disabled = false;
+  }
+}
+
+function showResult(doc, url) {
+  const kb = (new Blob([output]).size / 1024).toFixed(1);
+  $('stats').innerHTML =
+    '<span>Size <b>' + kb + ' KB</b></span>' +
+    '<span>Links <b>' + doc.querySelectorAll('a[href]').length + '</b></span>' +
+    '<span>Images <b>' + doc.querySelectorAll('img').length + '</b></span>' +
+    '<span>Title <b></b></span>';
+  $('stats').lastChild.lastChild.textContent = doc.title || '(none)';
+  const f = $('prev');
+  if ($('scr').checked) f.setAttribute('sandbox', 'allow-scripts'); else f.setAttribute('sandbox', '');
+  f.srcdoc = output;
+  $('code').value = output;
+  tab('prev');
+  $('result').style.display = 'block';
+}
+
+function tab(t) {
+  $('prev').hidden = t !== 'prev';
+  $('code').hidden = t !== 'code';
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+}
+
+function setStatus(msg, isErr) {
+  const s = $('status');
+  s.textContent = msg;
+  s.className = isErr ? 'err' : '';
+}
+
+$('go').onclick = scrape;
+$('url').addEventListener('keydown', e => { if (e.key === 'Enter') scrape(); });
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => tab(b.dataset.t));
+
+$('dl').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([output], { type: 'text/html' }));
+  a.download = 'index.html';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+};
+$('cp').onclick = async () => {
+  try { await navigator.clipboard.writeText(output); setStatus('Copied HTML to clipboard.'); }
+  catch (e) { $('code').select(); setStatus('Select the Source tab text and copy it manually.', true); }
+};
+</script>
+</body>
+</html>

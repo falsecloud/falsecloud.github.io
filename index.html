@@ -39,6 +39,17 @@
 
       <article class="app-card">
         <div class="app-head">
+          <h3>FScrape</h3>
+          <span class="tag">Web</span>
+        </div>
+        <p class="app-desc">Save a web page as one HTML file. Paste a link, FScrape fetches the page, and you download it as index.html with the styles and images kept.</p>
+        <p class="app-meta">Free &middot; Runs in the browser</p>
+        <a class="button" href="fscrape/">Open</a>
+        <p class="app-note">Some sites block scrapers. If a page does not load, try again in a minute.</p>
+      </article>
+
+      <article class="app-card">
+        <div class="app-head">
           <h3>Stash</h3>
           <span class="tag">Android</span>
         </div>
@@ -62,19 +73,32 @@
 
   <script>
     // Point the Stash card at the newest release, so it never shows an old version.
+    // On the Vercel mirror the file downloads from /stash.apk, which stays on the same
+    // site even when GitHub is blocked on the visitor's network.
     (async () => {
+      const btn = document.getElementById('stash-download');
+      let href = 'https://github.com/falsecloud/stash/releases/latest/download/stash-debug.apk';
       try {
         const res = await fetch('https://api.github.com/repos/falsecloud/stash/releases/latest');
-        if (!res.ok) return;
-        const rel = await res.json();
-        const apk = (rel.assets || []).find(a => a.name.endsWith('.apk'));
-        if (!apk) return;
-        const parts = [rel.tag_name, (apk.size / 1048576).toFixed(1) + ' MB', 'Android 8.0 or newer'];
-        document.getElementById('stash-meta').textContent = parts.join(' \u00b7 ');
-        document.getElementById('stash-download').href = apk.browser_download_url;
+        if (res.ok) {
+          const rel = await res.json();
+          const apk = (rel.assets || []).find(a => a.name.endsWith('.apk'));
+          if (apk) {
+            const parts = [rel.tag_name, (apk.size / 1048576).toFixed(1) + ' MB', 'Android 8.0 or newer'];
+            document.getElementById('stash-meta').textContent = parts.join(' \u00b7 ');
+            href = apk.browser_download_url;
+          }
+        }
       } catch (e) {
-        // Keep the static text and the latest-release link.
+        // Keep the static text.
       }
+      try {
+        const own = await fetch('/stash.apk', { method: 'HEAD' });
+        if (own.ok) href = '/stash.apk';
+      } catch (e) {
+        // No local copy on this host.
+      }
+      btn.href = href;
     })();
   </script>
 
